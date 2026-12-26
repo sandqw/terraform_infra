@@ -1,7 +1,7 @@
 name: Terraform AI correction agent
 
 on:
-  pull_request_target:
+  pull_request:
     branches: ["office"]
     types: [opened, synchronize, reopened]
     paths: ["**/*.tf"]
