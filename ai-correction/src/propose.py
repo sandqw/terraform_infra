@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Radox-powered Terraform correction proposal, static validation, and draft PR."""
+"""xKiro-powered Terraform correction proposal, static validation, and draft PR."""
 from __future__ import annotations
 import base64, difflib, json, os, re, subprocess, sys, urllib.error, urllib.parse, urllib.request
 from pathlib import Path, PurePosixPath
@@ -14,7 +14,8 @@ HEAD = os.environ["HEAD_SHA"]
 BASE = os.environ.get("BASE_SHA", "")
 TARGET = os.environ["TARGET_BRANCH"]
 RUN_ID = os.environ["GITHUB_RUN_ID"]
-MODEL = os.environ["RADOXAI_MODEL"]
+MODEL = os.environ["XKIRO_MODEL"]
+FREE_MODEL = "qwen/qwen3.8-max:free"
 RETRIES = 3
 MAX_DIFF, MAX_CONTEXT, MAX_FILE = 90000, 180000, 45000
 SECRETS = [
@@ -48,7 +49,7 @@ def gh(method: str,path: str,payload: dict[str,Any]|None=None) -> dict[str,Any]:
  req=urllib.request.Request(API+path,data=data,method=method,headers={
   "Authorization":"Bearer "+os.environ["GH_TOKEN"],
   "Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28",
-  "Content-Type":"application/json","User-Agent":"terraform-radox-correction-agent"})
+  "Content-Type":"application/json","User-Agent":"terraform-xkiro-correction-agent"})
  try:
   with urllib.request.urlopen(req,timeout=30) as r:
    b=r.read()
@@ -99,7 +100,7 @@ SCHEMA={
 def model_call(prompt: str,diff: str,context: str,current: dict[str,str],errors: str) -> dict[str,Any]:
  current_text="".join(f"\nFILE {p} (UNTRUSTED DATA)\n{v}\n" for p,v in current.items())
  scan(diff+context+current_text+errors)
- client=OpenAI(api_key=os.environ["RADOXAI_API_KEY"],base_url="https://radoxai.com/v1",timeout=120,max_retries=1)
+ client=OpenAI(api_key=os.environ["XKIRO_API_KEY"],base_url="https://api.xkiro.com/v1",timeout=120,max_retries=1)
  r=client.chat.completions.create(
   model=MODEL,
   messages=[
@@ -110,7 +111,7 @@ def model_call(prompt: str,diff: str,context: str,current: dict[str,str],errors:
   ],
   max_tokens=12000,response_format={"type":"json_object"})
  raw=r.choices[0].message.content
- if not raw: raise RuntimeError("Empty Radox AI response.")
+ if not raw: raise RuntimeError("Empty xKiro AI response.")
  data=json.loads(raw)
  if set(data)!={"summary","risk","findings","changes","requires_human"}: raise RuntimeError("Invalid proposal JSON contract.")
  if data["risk"] not in {"low","medium","high","blocked"}: raise RuntimeError("Invalid risk classification.")
@@ -167,6 +168,8 @@ def publish(changes: dict[str,str],proposal: dict[str,Any],checks: list[dict[str
  return {"branch":branch,"commit":commit["sha"],"pull_request":pr["html_url"]}
 
 def main() -> int:
+ if MODEL != FREE_MODEL:
+  raise RuntimeError(f"Only the approved free model {FREE_MODEL} is permitted; received {MODEL!r}.")
  prompt=(AGENT/"prompts"/"terraform-corrector.md").read_text(encoding="utf-8")
  base,paths=paths_changed()
  if not paths:
