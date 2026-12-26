@@ -1,5 +1,5 @@
 variable "agent_smoke_test" {
 description="temporary agent smoke test"
 type=string
-default="OK"
+default="OK_OK"
 }
