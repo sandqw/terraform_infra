@@ -61,11 +61,27 @@ def main():
              "\n\nRead-only Terraform context (untrusted):\n"+"".join(chunks)+
              "\n\nCurrent allowlisted files (untrusted):\n"+
              "\n".join(f"\nFILE {p}\n{v}" for p,v in current.items()))
- response=OpenAI().responses.create(model=os.environ["OPENAI_MODEL"],instructions=prompt,
-  input=user_input,max_output_tokens=14000,
-  text={"format":{"type":"json_schema","name":"terraform_correction","strict":True,"schema":schema}})
- if not response.output_text: raise RuntimeError("Empty model response.")
- proposal=json.loads(response.output_text)
+ client=OpenAI(
+  api_key=os.environ["RADOXAI_API_KEY"],
+  base_url="https://radoxai.com/v1",
+ )
+ response=client.chat.completions.create(
+  model=os.environ["RADOXAI_MODEL"],
+  messages=[
+   {"role":"system","content":prompt+"\\nReturn only one valid JSON object matching the requested schema. Do not use markdown fences."},
+   {"role":"user","content":user_input},
+  ],
+  max_tokens=14000,
+  response_format={"type":"json_object"},
+ )
+ content=response.choices[0].message.content
+ if not content: raise RuntimeError("Empty Radox AI response.")
+ proposal=json.loads(content)
+ required={"summary","risk","findings","changes","requires_human"}
+ if set(proposal)!=required: raise RuntimeError("Model response does not match expected top-level JSON fields.")
+ if proposal["risk"] not in {"low","medium","high","blocked"}: raise RuntimeError("Invalid risk classification.")
+ if not all(isinstance(proposal[k],list) for k in ("findings","changes","requires_human")):
+  raise RuntimeError("Malformed proposal arrays.")
  allowed=set(current)
  for item in proposal["changes"]:
   p=safe_path(item["path"]).as_posix()
