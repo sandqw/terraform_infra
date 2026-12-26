@@ -57,8 +57,8 @@ jobs:
       - name: Propose, validate, retry, and open correction PR
         working-directory: trusted
         env:
-          RADOXAI_API_KEY: ${{ secrets.RADOXAI_API_KEY }}
-          RADOXAI_MODEL: ${{ vars.RADOXAI_MODEL }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+          XKIRO_MODEL: ${{ vars.XKIRO_MODEL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_API_URL: ${{ github.api_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -71,8 +71,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           TARGET_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
-          test -n "$RADOXAI_API_KEY" || { echo "RADOXAI_API_KEY secret is not configured"; exit 1; }
-          test -n "$RADOXAI_MODEL" || { echo "RADOXAI_MODEL repository variable is not configured"; exit 1; }
+          test -n "$XKIRO_API_KEY" || { echo "XKIRO_API_KEY secret is not configured"; exit 1; }
+          test -n "$XKIRO_MODEL" || { echo "XKIRO_MODEL repository variable is not configured"; exit 1; }
+          test "$XKIRO_MODEL" = "qwen/qwen3.8-max:free" || { echo "Only qwen/qwen3.8-max:free is allowed"; exit 1; }
           python ai-correction/src/propose.py
 
       - name: Upload correction report
