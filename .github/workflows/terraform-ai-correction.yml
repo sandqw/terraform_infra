@@ -74,28 +74,6 @@ jobs:
           test -n "$XKIRO_API_KEY" || { echo "XKIRO_API_KEY secret is not configured"; exit 1; }
           test -n "$XKIRO_MODEL" || { echo "XKIRO_MODEL repository variable is not configured"; exit 1; }
           test "$XKIRO_MODEL" = "qwen/qwen3.8-max:free" || { echo "Only qwen/qwen3.8-max:free is allowed"; exit 1; }
-          echo "Testing xKiro connectivity from the GitHub runner (one generated token)..."
-          curl --silent --show-error --connect-timeout 15 --max-time 60 \
-            --output "$RUNNER_TEMP/xkiro-probe.json" \
-            --write-out "xKiro probe HTTP_STATUS:%{http_code}\\n" \
-            https://api.xkiro.com/v1/chat/completions \
-            -H "Authorization: Bearer $XKIRO_API_KEY" \
-            -H "Content-Type: application/json" \
-            --data '{"model":"qwen/qwen3.8-max:free","messages":[{"role":"user","content":"Reply with X."}],"max_tokens":1}'
-          python - <<'PY'
-          import json, os, sys
-          path = os.path.join(os.environ["RUNNER_TEMP"], "xkiro-probe.json")
-          with open(path, encoding="utf-8") as f:
-              result = json.load(f)
-          if "error" in result:
-              error = result["error"]
-              print("xKiro API rejected probe:", error.get("code"), error.get("message", ""))
-              raise SystemExit(1)
-          if not result.get("choices"):
-              print("xKiro returned no completion choices.")
-              raise SystemExit(1)
-          print("xKiro one-token inference probe succeeded.")
-          PY
           python ai-correction/src/propose.py
 
       - name: Upload correction report
