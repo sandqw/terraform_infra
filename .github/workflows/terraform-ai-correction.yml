@@ -57,8 +57,8 @@ jobs:
       - name: Propose, validate, retry, and open correction PR
         working-directory: trusted
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          RADOXAI_API_KEY: ${{ secrets.RADOXAI_API_KEY }}
+          RADOXAI_MODEL: ${{ vars.RADOXAI_MODEL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_API_URL: ${{ github.api_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -70,8 +70,8 @@ jobs:
           SOURCE_BRANCH: ${{ github.event.pull_request.head.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          test -n "$OPENAI_API_KEY" || { echo "OPENAI_API_KEY secret is not configured"; exit 1; }
-          test -n "$OPENAI_MODEL" || { echo "OPENAI_MODEL repository variable is not configured"; exit 1; }
+          test -n "$RADOXAI_API_KEY" || { echo "RADOXAI_API_KEY secret is not configured"; exit 1; }
+          test -n "$RADOXAI_MODEL" || { echo "RADOXAI_MODEL repository variable is not configured"; exit 1; }
           python ai-correction/src/propose.py
 
       - name: Upload correction report
