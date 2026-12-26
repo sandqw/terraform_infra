@@ -211,4 +211,10 @@ if __name__=="__main__":
  try: raise SystemExit(main())
  except Exception as exc:
   print("Terraform correction agent failed closed: "+str(exc),file=sys.stderr)
+  cause=exc.__cause__ or exc.__context__
+  depth=0
+  while cause is not None and depth<5:
+   print(f"Underlying error {depth+1}: {type(cause).__name__}: {cause}",file=sys.stderr)
+   cause=cause.__cause__ or cause.__context__
+   depth+=1
   raise SystemExit(1)
