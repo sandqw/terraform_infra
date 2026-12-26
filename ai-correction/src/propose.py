@@ -100,7 +100,10 @@ SCHEMA={
 def model_call(prompt: str,diff: str,context: str,current: dict[str,str],errors: str) -> dict[str,Any]:
  current_text="".join(f"\nFILE {p} (UNTRUSTED DATA)\n{v}\n" for p,v in current.items())
  scan(diff+context+current_text+errors)
- client=OpenAI(api_key=os.environ["XKIRO_API_KEY"],base_url="https://api.xkiro.com/v1",timeout=120,max_retries=1)
+ api_key=os.environ["XKIRO_API_KEY"].strip()
+ if not api_key:
+  raise RuntimeError("XKIRO_API_KEY is empty after trimming whitespace.")
+ client=OpenAI(api_key=api_key,base_url="https://api.xkiro.com/v1",timeout=120,max_retries=1)
  r=client.chat.completions.create(
   model=MODEL,
   messages=[
