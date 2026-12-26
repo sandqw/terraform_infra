@@ -69,6 +69,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SOURCE_BRANCH: ${{ github.event.pull_request.head.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          TARGET_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
           test -n "$RADOXAI_API_KEY" || { echo "RADOXAI_API_KEY secret is not configured"; exit 1; }
           test -n "$RADOXAI_MODEL" || { echo "RADOXAI_MODEL repository variable is not configured"; exit 1; }
