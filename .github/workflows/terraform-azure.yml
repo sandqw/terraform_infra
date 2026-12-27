@@ -1,0 +1,200 @@
+
+name: Terraform Azure Infrastructure
+
+on:
+  pull_request:
+    branches:
+      - office
+    paths:
+      - "environments/prod/01-networking/**"
+      - "modules/**"
+
+  push:
+    branches:
+      - office
+    paths:
+      - "environments/prod/01-networking/**"
+      - "modules/**"
+
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Apply the reviewed Terraform plan after approval"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-prod-networking
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+
+  # --------------------------------------------------
+  # JOB 1: Terraform formatting and validation
+  # --------------------------------------------------
+
+  validate:
+
+    name: Terraform Format and Validate
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init (without backend)
+        run: |
+          terraform -chdir=environments/prod/01-networking init \
+            -backend=false \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Terraform Validate
+        run: |
+          terraform -chdir=environments/prod/01-networking validate -no-color
+
+  # --------------------------------------------------
+  # JOB 2: Generate Terraform plan
+  # Runs only when manually triggered from office.
+  # --------------------------------------------------
+
+  plan:
+
+    name: Terraform Plan
+    needs: validate
+
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/office'
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Check Azure OIDC configuration
+        run: |
+          test -n "$ARM_CLIENT_ID"
+          test -n "$ARM_TENANT_ID"
+          test -n "$ARM_SUBSCRIPTION_ID"
+
+      - name: Terraform Init
+        run: |
+          terraform -chdir=environments/prod/01-networking init \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Terraform Plan
+        run: |
+          terraform -chdir=environments/prod/01-networking plan \
+            -input=false \
+            -no-color \
+            -out="$RUNNER_TEMP/tfplan"
+
+      - name: Upload Terraform Plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-networking-plan
+          path: ${{ runner.temp }}/tfplan
+          retention-days: 1
+          if-no-files-found: error
+
+  # --------------------------------------------------
+  # JOB 3: Apply after approval
+  # --------------------------------------------------
+
+  apply:
+
+    name: Terraform Apply
+    needs: plan
+
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/office' &&
+      inputs.apply == true
+
+    runs-on: ubuntu-latest
+
+    environment:
+      name: aks-production
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Download Terraform Plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-networking-plan
+          path: ${{ runner.temp }}
+
+      - name: Terraform Init
+        run: |
+          terraform -chdir=environments/prod/01-networking init \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Terraform Apply
+        run: |
+          terraform -chdir=environments/prod/01-networking apply \
+            -input=false \
+            -no-color \
+            "$RUNNER_TEMP/tfplan"
