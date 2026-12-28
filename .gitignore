@@ -10,3 +10,4 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
+/environments/prod/02-platform-services/terraform.tfvars
