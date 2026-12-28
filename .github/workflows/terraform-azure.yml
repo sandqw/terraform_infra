@@ -131,11 +131,17 @@ jobs:
             -no-color \
             -out="$RUNNER_TEMP/tfplan"
 
+      - name: Create readable Terraform plan
+        run: |
+          terraform -chdir=environments/prod/01-networking show -no-color "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/tfplan.txt"
+
       - name: Upload Terraform Plan
         uses: actions/upload-artifact@v4
         with:
           name: terraform-networking-plan
-          path: ${{ runner.temp }}/tfplan
+          path: |
+            ${{ runner.temp }}/tfplan
+            ${{ runner.temp }}/tfplan.txt
           retention-days: 1
           if-no-files-found: error
 
