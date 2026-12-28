@@ -9,8 +9,11 @@ on:
       - office
     paths:
       - "environments/prod/01-networking/**"
-      - "modules/**"
-      - ".github/workflows/**"
+      - "modules/resource-group/**"
+      - "modules/vnet/**"
+      - "modules/subnet/**"
+      - "modules/nsg/**"
+      - ".github/workflows/terraform-azure.yml"
 
   pull_request:
     branches:
