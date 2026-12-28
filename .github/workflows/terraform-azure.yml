@@ -141,7 +141,7 @@ jobs:
           name: terraform-networking-plan
           path: |
             ${{ runner.temp }}/tfplan
-            ${{ runner.temp }}/tfplan.txt
+            ${{ runner.temp }}/tfplan
           retention-days: 1
           if-no-files-found: error
 
