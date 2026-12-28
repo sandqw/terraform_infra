@@ -1,8 +1,10 @@
 
 name: Terraform Azure Infrastructure
 
+run-name: "Terraform Networking | ${{ github.event_name }} | ${{ github.ref_name }} | Run #${{ github.run_number }}"
+
 on:
-  pull_request:
+  push:
     branches:
       - office
     paths:
@@ -10,7 +12,7 @@ on:
       - "modules/**"
       - ".github/workflows/**"
 
-  push:
+  pull_request:
     branches:
       - office
     paths:
@@ -20,23 +22,9 @@ on:
 
   workflow_dispatch:
     inputs:
-      operation:
-        description: "Choose whether to generate a plan or apply a reviewed plan"
+      apply:
+        description: "Request Apply after reviewing the Terraform plan"
         required: true
-        type: choice
-        options:
-          - plan
-          - apply
-        default: plan
-
-      plan_run_id:
-        description: "Previous successful Plan run ID (required for Apply)"
-        required: false
-        type: string
-
-      confirm_apply:
-        description: "Confirm that you have reviewed the plan and authorize Apply"
-        required: false
         type: boolean
         default: false
 
@@ -53,7 +41,7 @@ env:
 
 jobs:
 
-  # JOB 1: Validate Terraform
+  # JOB 1: Format and Validate
 
   validate:
     name: Terraform Format and Validate
@@ -64,10 +52,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4.0.1
         with:
           terraform_version: "1.9.8"
           terraform_wrapper: false
@@ -87,8 +75,7 @@ jobs:
           terraform -chdir=environments/prod/01-networking validate -no-color
 
 
-  # JOB 2: Generate a plan
-  # Runs only when operation=plan.
+  # JOB 2: Generate and publish Terraform Plan
 
   plan:
     name: Terraform Plan
@@ -96,8 +83,7 @@ jobs:
 
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/office' &&
-      inputs.operation == 'plan'
+      github.ref == 'refs/heads/office'
 
     runs-on: ubuntu-latest
 
@@ -114,10 +100,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4.0.1
         with:
           terraform_version: "1.9.8"
           terraform_wrapper: false
@@ -128,7 +114,7 @@ jobs:
           test -n "$ARM_TENANT_ID"
           test -n "$ARM_SUBSCRIPTION_ID"
 
-      - name: Terraform Init
+      - name: Terraform Init with Azure backend
         run: |
           terraform -chdir=environments/prod/01-networking init \
             -input=false \
@@ -141,55 +127,55 @@ jobs:
             -no-color \
             -out="$RUNNER_TEMP/tfplan"
 
-      - name: Create readable Terraform plan
+      - name: Create readable Terraform Plan
         run: |
           terraform -chdir=environments/prod/01-networking show \
             -no-color "$RUNNER_TEMP/tfplan" \
             > "$RUNNER_TEMP/tfplan.txt"
 
       - name: Upload Terraform Plan
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: terraform-networking-plan
+          name: terraform-networking-plan-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/tfplan
             ${{ runner.temp }}/tfplan.txt
           retention-days: 1
           if-no-files-found: error
 
-      - name: Publish Plan run details
+      - name: Publish Plan Summary
         run: |
           {
-            echo "## Terraform Plan ready for review"
+            echo "## Terraform Plan completed"
             echo ""
-            echo "- Plan Run ID: \`$GITHUB_RUN_ID\`"
-            echo "- Commit SHA: \`$GITHUB_SHA\`"
-            echo "- Artifact: \`terraform-networking-plan\`"
+            echo "- Workflow Run ID: $GITHUB_RUN_ID"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Branch: $GITHUB_REF_NAME"
+            echo "- Artifact: terraform-networking-plan-$GITHUB_RUN_ID"
             echo ""
-            echo "Review tfplan.txt before starting the Apply operation."
+            echo "Review tfplan.txt before approving Apply."
           } >> "$GITHUB_STEP_SUMMARY"
 
 
-  # JOB 3: Apply a plan from a previous successful run.
-  # Runs only when operation=apply.
+  # JOB 3: Apply after environment approval
 
   apply:
     name: Terraform Apply
-    needs: validate
+    needs: plan
 
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/office' &&
-      inputs.operation == 'apply'
+      inputs.apply == true
 
     runs-on: ubuntu-latest
 
+    # GitHub pauses this job until required reviewers approve.
     environment:
       name: aks-production
 
     permissions:
       contents: read
-      actions: read
       id-token: write
 
     env:
@@ -201,74 +187,33 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4.0.1
         with:
           terraform_version: "1.9.8"
           terraform_wrapper: false
 
-      - name: Check Apply authorization
-        env:
-          CONFIRM_APPLY: ${{ inputs.confirm_apply }}
-          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+      - name: Check Azure OIDC configuration
         run: |
-          if [[ "$CONFIRM_APPLY" != "true" ]]; then
-            echo "Apply confirmation was not selected."
-            exit 1
-          fi
-
-          if [[ ! "$PLAN_RUN_ID" =~ ^[0-9]+$ ]]; then
-            echo "Enter a valid previous Plan run ID."
-            exit 1
-          fi
-
           test -n "$ARM_CLIENT_ID"
           test -n "$ARM_TENANT_ID"
           test -n "$ARM_SUBSCRIPTION_ID"
 
-      - name: Verify reviewed Plan run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
-        run: |
-          plan_run="$(gh run view "$PLAN_RUN_ID" \
-            --json workflowName,headBranch,headSha,event,status,conclusion)"
-
-          workflow_name="$(jq -r '.workflowName' <<< "$plan_run")"
-          branch="$(jq -r '.headBranch' <<< "$plan_run")"
-          plan_sha="$(jq -r '.headSha' <<< "$plan_run")"
-          event="$(jq -r '.event' <<< "$plan_run")"
-          status="$(jq -r '.status' <<< "$plan_run")"
-          conclusion="$(jq -r '.conclusion' <<< "$plan_run")"
-
-          [[ "$workflow_name" == "Terraform Azure Infrastructure" ]]
-          [[ "$branch" == "office" ]]
-          [[ "$event" == "workflow_dispatch" ]]
-          [[ "$status" == "completed" ]]
-          [[ "$conclusion" == "success" ]]
-          [[ "$plan_sha" == "$GITHUB_SHA" ]]
-
-          echo "Reviewed Plan run verified."
-          echo "Plan commit: $plan_sha"
-
-      - name: Download reviewed Terraform Plan
-        uses: actions/download-artifact@v4
+      - name: Download Terraform Plan
+        uses: actions/download-artifact@v8.0.2
         with:
-          name: terraform-networking-plan
+          name: terraform-networking-plan-${{ github.run_id }}
           path: ${{ runner.temp }}/terraform-networking-plan
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ inputs.plan_run_id }}
 
-      - name: Terraform Init
+      - name: Terraform Init with Azure backend
         run: |
           terraform -chdir=environments/prod/01-networking init \
             -input=false \
             -lockfile=readonly
 
-      - name: Verify downloaded Plan files
+      - name: Verify downloaded Terraform Plan
         run: |
           test -s "$RUNNER_TEMP/terraform-networking-plan/tfplan"
           test -s "$RUNNER_TEMP/terraform-networking-plan/tfplan.txt"
