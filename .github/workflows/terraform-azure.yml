@@ -8,6 +8,7 @@ on:
     paths:
       - "environments/prod/01-networking/**"
       - "modules/**"
+      - ".github/workflows/**"
 
   push:
     branches:
@@ -15,6 +16,7 @@ on:
     paths:
       - "environments/prod/01-networking/**"
       - "modules/**"
+      - ".github/workflows/**"
 
   workflow_dispatch:
     inputs:
