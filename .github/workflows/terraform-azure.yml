@@ -21,12 +21,6 @@ on:
       - ".github/workflows/**"
 
   workflow_dispatch:
-    inputs:
-      apply:
-        description: "Request Apply after reviewing the Terraform plan"
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -41,7 +35,7 @@ env:
 
 jobs:
 
-  # JOB 1: Format and Validate
+  # JOB 1: Terraform Format and Validate
 
   validate:
     name: Terraform Format and Validate
@@ -75,15 +69,19 @@ jobs:
           terraform -chdir=environments/prod/01-networking validate -no-color
 
 
-  # JOB 2: Generate and publish Terraform Plan
+  # JOB 2: Terraform Plan
+  # Automatically runs on push to office.
 
   plan:
     name: Terraform Plan
     needs: validate
 
     if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/office'
+      github.ref == 'refs/heads/office' &&
+      (
+        github.event_name == 'push' ||
+        github.event_name == 'workflow_dispatch'
+      )
 
     runs-on: ubuntu-latest
 
@@ -133,7 +131,7 @@ jobs:
             -no-color "$RUNNER_TEMP/tfplan" \
             > "$RUNNER_TEMP/tfplan.txt"
 
-      - name: Upload Terraform Plan
+      - name: Upload Terraform Plan Artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: terraform-networking-plan-${{ github.run_id }}
@@ -148,29 +146,32 @@ jobs:
           {
             echo "## Terraform Plan completed"
             echo ""
-            echo "- Workflow Run ID: $GITHUB_RUN_ID"
+            echo "- Run ID: $GITHUB_RUN_ID"
             echo "- Commit: $GITHUB_SHA"
             echo "- Branch: $GITHUB_REF_NAME"
             echo "- Artifact: terraform-networking-plan-$GITHUB_RUN_ID"
             echo ""
-            echo "Review tfplan.txt before approving Apply."
+            echo "Review tfplan.txt before approving deployment."
           } >> "$GITHUB_STEP_SUMMARY"
 
 
-  # JOB 3: Apply after environment approval
+  # JOB 3: Terraform Apply
+  # Waits for aks-production environment approval.
 
   apply:
     name: Terraform Apply
     needs: plan
 
     if: >-
-      github.event_name == 'workflow_dispatch' &&
+      needs.plan.result == 'success' &&
       github.ref == 'refs/heads/office' &&
-      inputs.apply == true
+      (
+        github.event_name == 'push' ||
+        github.event_name == 'workflow_dispatch'
+      )
 
     runs-on: ubuntu-latest
 
-    # GitHub pauses this job until required reviewers approve.
     environment:
       name: aks-production
 
@@ -213,7 +214,7 @@ jobs:
             -input=false \
             -lockfile=readonly
 
-      - name: Verify downloaded Terraform Plan
+      - name: Verify downloaded Plan
         run: |
           test -s "$RUNNER_TEMP/terraform-networking-plan/tfplan"
           test -s "$RUNNER_TEMP/terraform-networking-plan/tfplan.txt"
