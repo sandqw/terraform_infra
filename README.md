@@ -13,8 +13,11 @@ Architecture:
 - Private ACR
 - Private Key Vault
 - Private Storage
+- 
   Private DNS
+  
   Linux management VM
+  
 - Terraform IaC
 - Azure DevOps OIDC (planned)
 
