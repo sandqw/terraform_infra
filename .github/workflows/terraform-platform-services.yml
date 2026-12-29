@@ -150,7 +150,7 @@ jobs:
       - name: Publish Plan Summary
         run: |
           {
-            echo "## Platform Services Plan"
+            echo "## Platform Services Terraform Plan"
             echo ""
             echo "- Run ID: $GITHUB_RUN_ID"
             echo "- Commit: $GITHUB_SHA"
@@ -161,7 +161,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
 
-  # JOB 3: Terraform Apply after environment approval
+  # JOB 3: Terraform Apply after approval
 
   apply:
     name: Terraform Apply
@@ -182,7 +182,6 @@ jobs:
 
     permissions:
       contents: read
-      actions: read
       id-token: write
 
     env:
@@ -210,6 +209,8 @@ jobs:
           test -n "$ARM_CLIENT_ID"
           test -n "$ARM_TENANT_ID"
           test -n "$ARM_SUBSCRIPTION_ID"
+          test -n "$TF_VAR_acr_name"
+          test -n "$TF_VAR_keyvault_name"
 
       - name: Download Terraform Plan
         uses: actions/download-artifact@v8.0.2
@@ -236,9 +237,98 @@ jobs:
             "$RUNNER_TEMP/platform-services-plan/tfplan.txt" \
             "$RUNNER_TEMP/platform-services-plan/tfplan-verified.txt"
 
+      # APPLY
+
       - name: Terraform Apply
+        shell: bash
         run: |
+          set -o pipefail
+
           terraform -chdir=environments/prod/02-platform-services apply \
             -input=false \
             -no-color \
-            "$RUNNER_TEMP/platform-services-plan/tfplan"
+            "$RUNNER_TEMP/platform-services-plan/tfplan" \
+            2>&1 | tee "$RUNNER_TEMP/terraform-apply.log"
+
+      # DEPLOYMENT REPORT
+
+      - name: Generate Deployment Summary
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TF_ROOT="environments/prod/02-platform-services"
+          REPORT="$RUNNER_TEMP/deployment-summary.txt"
+
+          APPLY_RESULT=$(
+            grep -E 'Apply complete! Resources:' \
+              "$RUNNER_TEMP/terraform-apply.log" | tail -n 1 || true
+          )
+
+          if [[ -z "$APPLY_RESULT" ]]; then
+            APPLY_RESULT="Apply succeeded. See workflow logs for details."
+          fi
+
+          ACR_ID=$(terraform -chdir="$TF_ROOT" output -raw acr_id)
+          ACR_LOGIN=$(terraform -chdir="$TF_ROOT" output -raw acr_login_server)
+          KV_ID=$(terraform -chdir="$TF_ROOT" output -raw keyvault_id)
+          KV_URI=$(terraform -chdir="$TF_ROOT" output -raw keyvault_uri)
+          RESOURCES=$(terraform -chdir="$TF_ROOT" state list)
+
+          {
+            echo "=================================================="
+            echo " TERRAFORM PLATFORM SERVICES DEPLOYMENT REPORT"
+            echo "=================================================="
+            echo ""
+            echo "Workflow Name : Terraform Platform Services"
+            echo "Workflow Run  : $GITHUB_RUN_ID"
+            echo "Commit SHA    : $GITHUB_SHA"
+            echo "Branch        : $GITHUB_REF_NAME"
+            echo "Date (UTC)    : $(date -u)"
+            echo ""
+            echo "--------------------------------------------------"
+            echo "APPLY RESULT"
+            echo "--------------------------------------------------"
+            echo "$APPLY_RESULT"
+            echo ""
+            echo "--------------------------------------------------"
+            echo "TERRAFORM MANAGED RESOURCES AFTER APPLY"
+            echo "--------------------------------------------------"
+            echo "$RESOURCES"
+            echo ""
+            echo "--------------------------------------------------"
+            echo "AZURE CONTAINER REGISTRY"
+            echo "--------------------------------------------------"
+            echo "Resource ID  : $ACR_ID"
+            echo "Login Server : $ACR_LOGIN"
+            echo ""
+            echo "--------------------------------------------------"
+            echo "AZURE KEY VAULT"
+            echo "--------------------------------------------------"
+            echo "Resource ID  : $KV_ID"
+            echo "Vault URI    : $KV_URI"
+            echo ""
+            echo "=================================================="
+            echo " END OF DEPLOYMENT REPORT"
+            echo "=================================================="
+          } > "$REPORT"
+
+          cat "$REPORT"
+
+          {
+            echo "## Platform Services Deployment Report"
+            echo ""
+            echo '```text'
+            cat "$REPORT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # UPLOAD REPORT
+
+      - name: Upload Deployment Report
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: platform-services-deployment-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/deployment-summary.txt
+          retention-days: 1
+          if-no-files-found: error
