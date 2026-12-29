@@ -9,7 +9,7 @@ Resource Group: rg-aks-prod-centralindia
 
 Architecture:
 - Private AKS
-- Azure CNI
+- Azure CNI_i
 - Private ACR
 - Private Key Vault
 - Private Storage

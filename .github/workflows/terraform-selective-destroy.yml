@@ -1,0 +1,522 @@
+
+name: Terraform Selective Destroy
+
+run-name: "Selective Destroy | ${{ inputs.stack }} | ${{ inputs.target }} | Run #${{ github.run_number }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: "Select the Terraform state to manage"
+        required: true
+        type: choice
+        options:
+          - platform-services
+          - networking
+
+      target:
+        description: "Select the resource or stack to destroy"
+        required: true
+        type: choice
+        options:
+          - acr
+          - keyvault
+          - all-platform-services
+          - nsg-aks-nodes
+          - nsg-management
+          - nsg-private-endpoints
+          - subnet-aks-nodes
+          - subnet-aks-pods
+          - subnet-management
+          - subnet-private-endpoints
+          - all-networking
+
+      confirm_destroy:
+        description: "Type the exact confirmation phrase displayed in the workflow instructions"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Share concurrency groups with the normal deployment workflows.
+# This prevents overlapping operations on the same state.
+concurrency:
+  group: ${{ inputs.stack == 'networking' && 'terraform-prod-networking' || 'terraform-platform-services' }}
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+
+  # JOB 1: Terraform Format and Validate
+
+  validate:
+    name: Terraform Format and Validate
+
+    if: github.ref == 'refs/heads/office'
+
+    runs-on: ubuntu-latest
+
+    env:
+      TF_ROOT: ${{ inputs.stack == 'networking' && 'environments/prod/01-networking' || 'environments/prod/02-platform-services' }}
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        run: |
+          terraform -chdir="$TF_ROOT" init \
+            -backend=false \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Terraform Validate
+        run: |
+          terraform -chdir="$TF_ROOT" validate -no-color
+
+
+  # JOB 2: Generate the selected destroy plan.
+  # No Azure resources are deleted in this job.
+
+  destroy_plan:
+    name: Generate Selective Destroy Plan
+    needs: validate
+
+    if: github.ref == 'refs/heads/office'
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      TF_ROOT: ${{ inputs.stack == 'networking' && 'environments/prod/01-networking' || 'environments/prod/02-platform-services' }}
+
+      STACK: ${{ inputs.stack }}
+      TARGET: ${{ inputs.target }}
+      CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
+
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_acr_name: ${{ vars.AZURE_ACR_NAME }}
+      TF_VAR_keyvault_name: ${{ vars.AZURE_KEYVAULT_NAME }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      # Map user selection to exact Terraform resource addresses.
+
+      - name: Validate selection and confirmation
+        id: selection
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TARGET_1=""
+          TARGET_2=""
+          EXPECTED_CONFIRMATION=""
+
+          case "${STACK}:${TARGET}" in
+
+            platform-services:acr)
+              TARGET_1='module.acr'
+              EXPECTED_CONFIRMATION='DESTROY-ACR'
+              ;;
+
+            platform-services:keyvault)
+              TARGET_1='module.keyvault'
+              EXPECTED_CONFIRMATION='DESTROY-KEYVAULT'
+              ;;
+
+            platform-services:all-platform-services)
+              EXPECTED_CONFIRMATION='DESTROY-ALL-PLATFORM-SERVICES'
+              ;;
+
+            networking:nsg-aks-nodes)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["aks_nodes"]'
+              TARGET_2='module.nsg["aks_nodes"]'
+              EXPECTED_CONFIRMATION='DESTROY-AKS-NODES-NSG'
+              ;;
+
+            networking:nsg-management)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["management"]'
+              TARGET_2='module.nsg["management"]'
+              EXPECTED_CONFIRMATION='DESTROY-MANAGEMENT-NSG'
+              ;;
+
+            networking:nsg-private-endpoints)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["private_endpoints"]'
+              TARGET_2='module.nsg["private_endpoints"]'
+              EXPECTED_CONFIRMATION='DESTROY-PRIVATE-ENDPOINTS-NSG'
+              ;;
+
+            networking:subnet-aks-nodes)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["aks_nodes"]'
+              TARGET_2='module.subnets["aks_nodes"]'
+              EXPECTED_CONFIRMATION='DESTROY-AKS-NODES-SUBNET'
+              ;;
+
+            networking:subnet-aks-pods)
+              TARGET_1='module.subnets["aks_pods"]'
+              EXPECTED_CONFIRMATION='DESTROY-AKS-PODS-SUBNET'
+              ;;
+
+            networking:subnet-management)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["management"]'
+              TARGET_2='module.subnets["management"]'
+              EXPECTED_CONFIRMATION='DESTROY-MANAGEMENT-SUBNET'
+              ;;
+
+            networking:subnet-private-endpoints)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["private_endpoints"]'
+              TARGET_2='module.subnets["private_endpoints"]'
+              EXPECTED_CONFIRMATION='DESTROY-PRIVATE-ENDPOINTS-SUBNET'
+              ;;
+
+            networking:all-networking)
+              EXPECTED_CONFIRMATION='DESTROY-ALL-NETWORKING'
+              ;;
+
+            *)
+              echo "Invalid stack and target combination."
+              exit 1
+              ;;
+          esac
+
+          if [[ "$CONFIRM_DESTROY" != "$EXPECTED_CONFIRMATION" ]]; then
+            echo "Incorrect confirmation phrase."
+            echo "Expected: $EXPECTED_CONFIRMATION"
+            exit 1
+          fi
+
+          echo "target_1=$TARGET_1" >> "$GITHUB_OUTPUT"
+          echo "target_2=$TARGET_2" >> "$GITHUB_OUTPUT"
+
+          echo "Selection validated: $STACK / $TARGET"
+
+      - name: Check Azure OIDC configuration
+        run: |
+          test -n "$ARM_CLIENT_ID"
+          test -n "$ARM_TENANT_ID"
+          test -n "$ARM_SUBSCRIPTION_ID"
+
+          if [[ "$STACK" == "platform-services" ]]; then
+            test -n "$TF_VAR_acr_name"
+            test -n "$TF_VAR_keyvault_name"
+          fi
+
+      - name: Terraform Init with Azure Backend
+        run: |
+          terraform -chdir="$TF_ROOT" init \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Generate Selected Destroy Plan
+        shell: bash
+        env:
+          TARGET_1: ${{ steps.selection.outputs.target_1 }}
+          TARGET_2: ${{ steps.selection.outputs.target_2 }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/selective-destroy"
+
+          TARGET_ARGS=()
+
+          if [[ -n "$TARGET_1" ]]; then
+            TARGET_ARGS+=("-target=$TARGET_1")
+          fi
+
+          if [[ -n "$TARGET_2" ]]; then
+            TARGET_ARGS+=("-target=$TARGET_2")
+          fi
+
+          terraform -chdir="$TF_ROOT" plan \
+            -destroy \
+            -input=false \
+            -no-color \
+            "${TARGET_ARGS[@]}" \
+            -out="$RUNNER_TEMP/selective-destroy/destroy.tfplan"
+
+      - name: Create Readable Destroy Plan
+        run: |
+          terraform -chdir="$TF_ROOT" show \
+            -no-color "$RUNNER_TEMP/selective-destroy/destroy.tfplan" \
+            > "$RUNNER_TEMP/selective-destroy/destroy-plan.txt"
+
+          terraform -chdir="$TF_ROOT" show \
+            -json "$RUNNER_TEMP/selective-destroy/destroy.tfplan" \
+            > "$RUNNER_TEMP/selective-destroy/destroy-plan.json"
+
+      - name: Identify Resources to Destroy
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          jq -r '
+            [
+              .resource_changes[]?
+              | select(.change.actions | index("delete"))
+              | .address
+            ]
+            | unique
+            | .[]
+          ' "$RUNNER_TEMP/selective-destroy/destroy-plan.json" \
+            > "$RUNNER_TEMP/selective-destroy/destroy-addresses.txt"
+
+          DESTROY_COUNT=$(
+            wc -l < "$RUNNER_TEMP/selective-destroy/destroy-addresses.txt"
+          )
+
+          if [[ "$DESTROY_COUNT" -eq 0 ]]; then
+            echo "No resources are scheduled for destruction."
+            exit 1
+          fi
+
+          echo "Resources scheduled for destruction: $DESTROY_COUNT"
+          cat "$RUNNER_TEMP/selective-destroy/destroy-addresses.txt"
+
+      - name: Create Destroy Metadata
+        run: |
+          {
+            echo "stack=$STACK"
+            echo "target=$TARGET"
+            echo "terraform_root=$TF_ROOT"
+            echo "commit=$GITHUB_SHA"
+            echo "run_id=$GITHUB_RUN_ID"
+          } > "$RUNNER_TEMP/selective-destroy/destroy-metadata.txt"
+
+      - name: Upload Reviewed Destroy Plan
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: selective-destroy-plan-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/selective-destroy/destroy.tfplan
+            ${{ runner.temp }}/selective-destroy/destroy-plan.txt
+            ${{ runner.temp }}/selective-destroy/destroy-addresses.txt
+            ${{ runner.temp }}/selective-destroy/destroy-metadata.txt
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Publish Destroy Plan Summary
+        run: |
+          {
+            echo "## Selective Terraform Destroy Plan"
+            echo ""
+            echo "**No resources have been deleted yet.**"
+            echo ""
+            echo "- Stack: $STACK"
+            echo "- Target: $TARGET"
+            echo "- Terraform root: $TF_ROOT"
+            echo "- Run ID: $GITHUB_RUN_ID"
+            echo "- Commit: $GITHUB_SHA"
+            echo ""
+            echo "### Resource addresses planned for deletion"
+            echo '```text'
+            cat "$RUNNER_TEMP/selective-destroy/destroy-addresses.txt"
+            echo '```'
+            echo ""
+            echo "Review destroy-plan.txt before approving the Destroy job."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+
+  # JOB 3: Apply the exact reviewed destroy plan after approval.
+
+  destroy:
+    name: Apply Reviewed Destroy Plan
+    needs: destroy_plan
+
+    if: >-
+      needs.destroy_plan.result == 'success' &&
+      github.ref == 'refs/heads/office'
+
+    runs-on: ubuntu-latest
+
+    environment:
+      name: aks-production
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      TF_ROOT: ${{ inputs.stack == 'networking' && 'environments/prod/01-networking' || 'environments/prod/02-platform-services' }}
+
+      STACK: ${{ inputs.stack }}
+      TARGET: ${{ inputs.target }}
+
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_acr_name: ${{ vars.AZURE_ACR_NAME }}
+      TF_VAR_keyvault_name: ${{ vars.AZURE_KEYVAULT_NAME }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Download Reviewed Destroy Plan
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: selective-destroy-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/selective-destroy
+
+      - name: Verify Destroy Metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          META="$RUNNER_TEMP/selective-destroy/destroy-metadata.txt"
+
+          grep -Fx "stack=$STACK" "$META"
+          grep -Fx "target=$TARGET" "$META"
+          grep -Fx "terraform_root=$TF_ROOT" "$META"
+          grep -Fx "commit=$GITHUB_SHA" "$META"
+          grep -Fx "run_id=$GITHUB_RUN_ID" "$META"
+
+          test -s "$RUNNER_TEMP/selective-destroy/destroy.tfplan"
+          test -s "$RUNNER_TEMP/selective-destroy/destroy-plan.txt"
+          test -s "$RUNNER_TEMP/selective-destroy/destroy-addresses.txt"
+
+      - name: Terraform Init with Azure Backend
+        run: |
+          terraform -chdir="$TF_ROOT" init \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Verify Downloaded Destroy Plan
+        run: |
+          terraform -chdir="$TF_ROOT" show \
+            -no-color "$RUNNER_TEMP/selective-destroy/destroy.tfplan" \
+            > "$RUNNER_TEMP/selective-destroy/destroy-plan-verified.txt"
+
+          diff -u \
+            "$RUNNER_TEMP/selective-destroy/destroy-plan.txt" \
+            "$RUNNER_TEMP/selective-destroy/destroy-plan-verified.txt"
+
+      - name: Apply Reviewed Destroy Plan
+        shell: bash
+        run: |
+          set -o pipefail
+
+          terraform -chdir="$TF_ROOT" apply \
+            -input=false \
+            -no-color \
+            "$RUNNER_TEMP/selective-destroy/destroy.tfplan" \
+            2>&1 | tee "$RUNNER_TEMP/selective-destroy/destroy-apply.log"
+
+      - name: Generate Destroy Report
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REPORT="$RUNNER_TEMP/selective-destroy/destroy-summary.txt"
+
+          DESTROY_RESULT=$(
+            grep -E '(Destroy|Apply) complete! Resources:' \
+              "$RUNNER_TEMP/selective-destroy/destroy-apply.log" \
+              | tail -n 1 || true
+          )
+
+          if [[ -z "$DESTROY_RESULT" ]]; then
+            echo "Could not confirm destroy completion."
+            exit 1
+          fi
+
+          REMAINING_RESOURCES=$(
+            terraform -chdir="$TF_ROOT" state list || true
+          )
+
+          {
+            echo "=================================================="
+            echo " TERRAFORM SELECTIVE DESTROY REPORT"
+            echo "=================================================="
+            echo ""
+            echo "Run ID          : $GITHUB_RUN_ID"
+            echo "Commit SHA      : $GITHUB_SHA"
+            echo "Branch          : $GITHUB_REF_NAME"
+            echo "Stack           : $STACK"
+            echo "Selected target : $TARGET"
+            echo "Terraform root  : $TF_ROOT"
+            echo "Date (UTC)      : $(date -u)"
+            echo ""
+            echo "--------------------------------------------------"
+            echo "DESTROY RESULT"
+            echo "--------------------------------------------------"
+            echo "$DESTROY_RESULT"
+            echo ""
+            echo "--------------------------------------------------"
+            echo "RESOURCES DESTROYED"
+            echo "--------------------------------------------------"
+            cat "$RUNNER_TEMP/selective-destroy/destroy-addresses.txt"
+            echo ""
+            echo "--------------------------------------------------"
+            echo "REMAINING TERRAFORM STATE ENTRIES"
+            echo "--------------------------------------------------"
+
+            if [[ -z "$REMAINING_RESOURCES" ]]; then
+              echo "No state entries remain."
+            else
+              echo "$REMAINING_RESOURCES"
+            fi
+
+            echo ""
+            echo "=================================================="
+            echo " END OF DESTROY REPORT"
+            echo "=================================================="
+          } > "$REPORT"
+
+          cat "$REPORT"
+
+          {
+            echo "## Selective Destroy Report"
+            echo ""
+            echo '```text'
+            cat "$REPORT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Destroy Report
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: selective-destroy-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/selective-destroy/destroy-summary.txt
+          retention-days: 1
+          if-no-files-found: error
