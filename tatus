@@ -1,0 +1,79 @@
+COMMIT 1729aad Merge branch 'office' of https://github.com/sandqw/terraform_infra into office
+COMMIT 96ac1f1 jvf
+R100	.github/workflows/terraform-azure.yml	.github/workflows/networking-deploy.yml
+R100	.github/workflows/terraform-platform-services.yml	.github/workflows/platform-services-deploy.yml
+
+COMMIT 4602b53 Create terraform-selective-destroy.yml
+A	.github/workflows/terraform-selective-destroy.yml
+
+COMMIT a0ae506 Update terraform-platform-services.yml
+M	.github/workflows/terraform-platform-services.yml
+
+COMMIT d3dde97 Create terraform-platform-services.yml
+A	.github/workflows/terraform-platform-services.yml
+
+COMMIT f1fe019 Update terraform-azure.yml
+M	.github/workflows/terraform-azure.yml
+
+COMMIT 72867d2 Update terraform-azure.yml
+M	.github/workflows/terraform-azure.yml
+
+COMMIT 006d787 Update terraform-azure.yml
+M	.github/workflows/terraform-azure.yml
+
+COMMIT 3d50ffc Refactor Terraform workflow inputs and job steps
+M	.github/workflows/terraform-azure.yml
+
+COMMIT a6c246d Update terraform-azure.yml
+M	.github/workflows/terraform-azure.yml
+
+COMMIT d157192 added new plan.txt
+M	.github/workflows/terraform-azure.yml
+
+COMMIT e5b5c18 added plan.txt
+M	.github/workflows/terraform-azure.yml
+
+COMMIT 7fe82ea added plan.txt
+M	.github/workflows/terraform-azure.yml
+
+COMMIT e834ef1 fkvg
+M	.github/workflows/terraform-azure.yml
+
+COMMIT 7aeb382 Update terraform-azure.yml
+M	.github/workflows/terraform-azure.yml
+
+COMMIT 919eabe Create terraform-azure.yml
+A	.github/workflows/terraform-azure.yml
+
+COMMIT 1aa85f8 Remove one-token xKiro connectivity diagnostic from workflow
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT 3c5f5a5 Use current trusted automation branch for agent checkout
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT 87710bd Add xKiro runner connectivity probe
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT e2faecb Configure xKiro free model in Terraform agent workflow
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT ebd9b54 Test Terraform AI agent on automation branch
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT fc8f222 Update terraform-ai-correction.yml
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT b9c2623 Configure GitHub Actions for Radox AI
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT 1fd8c6f Use pull_request event instead of pull_request_target
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT 350ff2c Implement isolated Terraform AI correction agent
+M	.github/workflows/terraform-ai-correction.yml
+
+COMMIT 1c14e99 Add constrained Terraform correction agent: .github/workflows/terraform-ai-correction.yml
+A	.github/workflows/terraform-ai-correction.yml
+
+COMMIT e2f9a2b Create blank.yml
+A	.github/workflows/blank.yml

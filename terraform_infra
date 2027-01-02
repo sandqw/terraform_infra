@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run this script from anywhere inside the terraform_infra Git repository.
+# It renames existing workflows without changing their contents.
+# GitHub Actions workflow files must remain directly in .github/workflows/.
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "ERROR: Run this script from inside your terraform_infra Git repository."
+  exit 1
+}
+cd "$REPO_ROOT"
+
+BRANCH="$(git branch --show-current)"
+if [[ "$BRANCH" != "office" ]]; then
+  echo "ERROR: Expected branch 'office'; current branch is '$BRANCH'."
+  echo "Switch to office before running this script."
+  exit 1
+fi
+
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  echo "ERROR: You have uncommitted changes. Commit or stash them first."
+  git status --short
+  exit 1
+fi
+
+WF_DIR=".github/workflows"
+mkdir -p "$WF_DIR"
+
+rename_if_present() {
+  local source="$1"
+  local destination="$2"
+
+  if [[ -f "$source" ]]; then
+    if [[ -e "$destination" ]]; then
+      echo "ERROR: Destination already exists: $destination"
+      exit 1
+    fi
+    git mv "$source" "$destination"
+    echo "RENAMED: $source -> $destination"
+  else
+    echo "SKIPPED (not found): $source"
+  fi
+}
+
+# Deployment workflow names
+rename_if_present "$WF_DIR/terraform-azure.yml" \
+                  "$WF_DIR/networking-deploy.yml"
+
+rename_if_present "$WF_DIR/terraform-platform-services.yml" \
+                  "$WF_DIR/platform-services-deploy.yml"
+
+# Existing platform destroy workflow, if present
+rename_if_present "$WF_DIR/terraform-platform-services-destroy.yml" \
+                  "$WF_DIR/platform-services-destroy.yml"
+
+# Preserve any combined selective-destroy workflow until both replacement
+# stack-specific destroy workflows exist. Do not remove destroy capability.
+LEGACY="$WF_DIR/terraform-selective-destroy.yml"
+if [[ -f "$LEGACY" ]]; then
+  if [[ -f "$WF_DIR/networking-destroy.yml" && -f "$WF_DIR/platform-services-destroy.yml" ]]; then
+    ARCHIVE=".github/workflow-archive/terraform-selective-destroy.yml.disabled"
+    mkdir -p "$(dirname "$ARCHIVE")"
+    if [[ -e "$ARCHIVE" ]]; then
+      echo "ERROR: Archive destination already exists: $ARCHIVE"
+      exit 1
+    fi
+    git mv "$LEGACY" "$ARCHIVE"
+    echo "ARCHIVED (replacements exist): $LEGACY -> $ARCHIVE"
+  else
+    echo "PRESERVED: $LEGACY (keep until both stack-specific destroy workflows exist)"
+  fi
+fi
+
+# Add a small index documenting the supported flat workflow layout.
+mkdir -p docs
+cat > docs/WORKFLOW-CATALOG.md <<'CATALOG'
+# Terraform workflow catalog
+
+GitHub Actions discovers workflow YAML files directly inside `.github/workflows/`.
+Subfolders under `.github/workflows/` are not supported for workflow discovery.
+
+## Networking
+
+- `.github/workflows/networking-deploy.yml`
+- `.github/workflows/networking-destroy.yml` (create/maintain this as the networking-only destroy workflow)
+
+## Platform Services
+
+- `.github/workflows/platform-services-deploy.yml`
+- `.github/workflows/platform-services-destroy.yml`
+
+## Planned stacks
+
+- `aks-deploy.yml` / `aks-destroy.yml`
+- `management-vm-deploy.yml` / `management-vm-destroy.yml`
+
+Keep each workflow's path filters scoped to its Terraform root, modules it uses, and its own workflow file. If a shared module is used by multiple roots, include that shared module path in each dependent workflow.
+CATALOG
+
+echo
+echo "Workflow rename/archive complete. No YAML contents were modified."
+echo "Review the resulting file list and create networking-destroy.yml separately."
+echo
+git status --short

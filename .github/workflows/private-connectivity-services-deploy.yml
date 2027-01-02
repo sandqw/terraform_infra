@@ -269,6 +269,7 @@ jobs:
             "$RUNNER_TEMP/private-connectivity-plan/tfplan" \
             2>&1 | tee "$RUNNER_TEMP/terraform-apply.log"
 
+
       # ========================================================
       # DEPLOYMENT REPORT
       # ========================================================
@@ -282,6 +283,7 @@ jobs:
           set +e
 
           REPORT="$RUNNER_TEMP/deployment-summary.txt"
+          OUTPUT_JSON="$RUNNER_TEMP/private-connectivity-outputs.json"
           APPLY_LOG="$RUNNER_TEMP/terraform-apply.log"
 
           {
@@ -343,16 +345,101 @@ jobs:
             echo ""
           } >> "$REPORT"
 
+          # Retrieve Terraform outputs.
+          if terraform output -json > "$OUTPUT_JSON" 2>/dev/null; then
+
+            {
+              echo "=================================================="
+              echo "       AZURE PRIVATE CONNECTIVITY DETAILS"
+              echo "=================================================="
+              echo ""
+
+              echo "1. RESOURCE GROUP AND VNET"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                "Resource Group : \(.resource_group_name.value // "N/A")",
+                "Location       : \(.resource_group_location.value // "N/A")",
+                "VNet Name      : \(.vnet_name.value // "N/A")",
+                "VNet ID        : \(.vnet_id.value // "N/A")"
+              ' "$OUTPUT_JSON"
+
+              RG_ID=$(jq -r '.resource_group_id.value // empty' "$OUTPUT_JSON")
+
+              if [[ -n "$RG_ID" ]]; then
+                echo "Resource Group Portal : https://portal.azure.com/#@/resource${RG_ID}/overview"
+              fi
+
+              echo ""
+              echo "2. ACR PRIVATE ENDPOINT"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                "Name          : \(.acr_private_endpoint_name.value // "N/A")",
+                "Private IP    : \(.acr_private_endpoint_ip.value // "N/A")",
+                "Resource ID   : \(.acr_private_endpoint_id.value // "N/A")",
+                "ACR Name      : \(.acr_name.value // "N/A")",
+                "Login Server  : \(.acr_login_server.value // "N/A")"
+              ' "$OUTPUT_JSON"
+
+              ACR_PE_ID=$(jq -r '.acr_private_endpoint_id.value // empty' "$OUTPUT_JSON")
+
+              if [[ -n "$ACR_PE_ID" ]]; then
+                echo "Azure Portal : https://portal.azure.com/#@/resource${ACR_PE_ID}/overview"
+              fi
+
+              echo ""
+              echo "3. KEY VAULT PRIVATE ENDPOINT"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                "Name          : \(.keyvault_private_endpoint_name.value // "N/A")",
+                "Private IP    : \(.keyvault_private_endpoint_ip.value // "N/A")",
+                "Resource ID   : \(.keyvault_private_endpoint_id.value // "N/A")",
+                "Key Vault     : \(.keyvault_name.value // "N/A")",
+                "Vault URI     : \(.keyvault_uri.value // "N/A")"
+              ' "$OUTPUT_JSON"
+
+              KV_PE_ID=$(jq -r '.keyvault_private_endpoint_id.value // empty' "$OUTPUT_JSON")
+
+              if [[ -n "$KV_PE_ID" ]]; then
+                echo "Azure Portal : https://portal.azure.com/#@/resource${KV_PE_ID}/overview"
+              fi
+
+              echo ""
+              echo "4. PRIVATE DNS ZONES"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                "ACR DNS Zone      : \(.acr_private_dns_zone_name.value // "N/A")",
+                "ACR DNS Zone ID   : \(.acr_private_dns_zone_id.value // "N/A")",
+                "Key Vault DNS     : \(.keyvault_private_dns_zone_name.value // "N/A")",
+                "Key Vault DNS ID  : \(.keyvault_private_dns_zone_id.value // "N/A")",
+                "ACR VNet Link     : \(.acr_dns_vnet_link_name.value // "N/A")",
+                "ACR Link ID       : \(.acr_dns_vnet_link_id.value // "N/A")",
+                "Key Vault Link    : \(.keyvault_dns_vnet_link_name.value // "N/A")",
+                "Key Vault Link ID : \(.keyvault_dns_vnet_link_id.value // "N/A")"
+              ' "$OUTPUT_JSON"
+
+            } >> "$REPORT"
+
+          else
+            echo "Terraform output details unavailable." >> "$REPORT"
+          fi
+
           {
+            echo ""
             echo "=================================================="
             echo "REPORT NOTES"
             echo "=================================================="
-            echo "Terraform resources are listed from the Phase 3 state."
-            echo "Review Azure Private Endpoint and DNS connectivity separately."
+            echo "Resource details are retrieved from Terraform outputs."
+            echo "Portal URLs require appropriate Azure RBAC permissions."
+            echo "Private DNS resolution and network reachability require separate validation."
             echo "=================================================="
           } >> "$REPORT"
 
           echo "Private Connectivity deployment report generated."
+
 
       # ========================================================
       # DISPLAY REPORT IN GITHUB ACTIONS
@@ -379,6 +466,7 @@ jobs:
             echo "Report unavailable." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+
       # ========================================================
       # UPLOAD REPORT ARTIFACT
       # ========================================================
@@ -391,3 +479,4 @@ jobs:
           path: ${{ runner.temp }}/deployment-summary.txt
           retention-days: 1
           if-no-files-found: ignore
+
