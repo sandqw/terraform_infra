@@ -1,27 +1,26 @@
+name: Networking Services Deploy
 
-name: Terraform Azure Infrastructure
-
-run-name: "Terraform Networking | ${{ github.event_name }} | ${{ github.ref_name }} | Run #${{ github.run_number }}"
+run-name: Networking Deploy | ${{ github.event_name }} | ${{ github.ref_name }} | Run #${{ github.run_number }}
 
 on:
   push:
     branches:
       - office
     paths:
-      - "environments/prod/01-networking/**"
-      - "modules/resource-group/**"
-      - "modules/vnet/**"
-      - "modules/subnet/**"
-      - "modules/nsg/**"
-      - ".github/workflows/terraform-azure.yml"
+      - 'environments/prod/01-networking/**'
+      - 'modules/resource-group/**'
+      - 'modules/vnet/**'
+      - 'modules/subnet/**'
+      - 'modules/nsg/**'
+      - '.github/workflows/networking-deploy.yml'
 
   pull_request:
     branches:
       - office
     paths:
-      - "environments/prod/01-networking/**"
-      - "modules/**"
-      - ".github/workflows/**"
+      - 'environments/prod/01-networking/**'
+      - 'modules/**'
+      - '.github/workflows/**'
 
   workflow_dispatch:
 
@@ -33,58 +32,57 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TF_IN_AUTOMATION: "true"
-  TF_INPUT: "false"
+  TF_IN_AUTOMATION: true
+  TF_INPUT: false
 
 jobs:
 
-  # JOB 1: Terraform Format and Validate
+  # ==========================================================
+  # JOB 1: TERRAFORM VALIDATION
+  # ==========================================================
 
   validate:
-    name: Terraform Format and Validate
+    name: Terraform Validate
     runs-on: ubuntu-latest
 
-    permissions:
-      contents: read
-
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v7.0.1
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4.0.1
         with:
-          terraform_version: "1.9.8"
+          terraform_version: 1.9.8
           terraform_wrapper: false
 
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
 
-      - name: Terraform Init without backend
+      - name: Terraform Init
+        working-directory: environments/prod/01-networking
         run: |
-          terraform -chdir=environments/prod/01-networking init \
+          terraform init \
             -backend=false \
             -input=false \
             -lockfile=readonly
 
       - name: Terraform Validate
-        run: |
-          terraform -chdir=environments/prod/01-networking validate -no-color
+        working-directory: environments/prod/01-networking
+        run: terraform validate -no-color
 
 
-  # JOB 2: Terraform Plan
-  # Automatically runs on push to office.
+  # ==========================================================
+  # JOB 2: TERRAFORM PLAN
+  # ==========================================================
 
   plan:
     name: Terraform Plan
     needs: validate
 
-    if: >-
-      github.ref == 'refs/heads/office' &&
-      (
-        github.event_name == 'push' ||
-        github.event_name == 'workflow_dispatch'
-      )
+    if: |
+      (github.event_name == 'push' ||
+       github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/office'
 
     runs-on: ubuntu-latest
 
@@ -93,48 +91,61 @@ jobs:
       id-token: write
 
     env:
-      ARM_USE_OIDC: "true"
+      ARM_USE_OIDC: true
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v7.0.1
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4.0.1
         with:
-          terraform_version: "1.9.8"
+          terraform_version: 1.9.8
           terraform_wrapper: false
 
-      - name: Check Azure OIDC configuration
+      - name: Validate Azure OIDC Variables
         run: |
-          test -n "$ARM_CLIENT_ID"
-          test -n "$ARM_TENANT_ID"
-          test -n "$ARM_SUBSCRIPTION_ID"
+          set -euo pipefail
 
-      - name: Terraform Init with Azure backend
-        run: |
-          terraform -chdir=environments/prod/01-networking init \
-            -input=false \
-            -lockfile=readonly
+          if [[ -z "$ARM_CLIENT_ID" ||
+                -z "$ARM_TENANT_ID" ||
+                -z "$ARM_SUBSCRIPTION_ID" ]]; then
+            echo "::error::Azure OIDC variables are missing."
+            exit 1
+          fi
+
+          echo "Azure OIDC variables are configured."
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Terraform Init
+        working-directory: environments/prod/01-networking
+        run: terraform init -input=false -lockfile=readonly
 
       - name: Terraform Plan
+        working-directory: environments/prod/01-networking
         run: |
-          terraform -chdir=environments/prod/01-networking plan \
+          set -euo pipefail
+
+          terraform plan \
             -input=false \
             -no-color \
             -out="$RUNNER_TEMP/tfplan"
 
-      - name: Create readable Terraform Plan
-        run: |
-          terraform -chdir=environments/prod/01-networking show \
-            -no-color "$RUNNER_TEMP/tfplan" \
+          terraform show -no-color \
+            "$RUNNER_TEMP/tfplan" \
             > "$RUNNER_TEMP/tfplan.txt"
 
-      - name: Upload Terraform Plan Artifact
+      - name: Upload Terraform Plan
         uses: actions/upload-artifact@v7.0.2
         with:
           name: terraform-networking-plan-${{ github.run_id }}
@@ -144,95 +155,322 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: Publish Plan Summary
+      - name: Plan Summary
         run: |
           {
-            echo "## Terraform Plan completed"
+            echo "## Networking Terraform Plan"
             echo ""
-            echo "- Run ID: $GITHUB_RUN_ID"
-            echo "- Commit: $GITHUB_SHA"
-            echo "- Branch: $GITHUB_REF_NAME"
-            echo "- Artifact: terraform-networking-plan-$GITHUB_RUN_ID"
+            echo "- **Environment:** Production"
+            echo "- **Branch:** ${{ github.ref_name }}"
+            echo "- **Run ID:** ${{ github.run_id }}"
+            echo "- **Plan artifact:** terraform-networking-plan-${{ github.run_id }}"
             echo ""
-            echo "Review tfplan.txt before approving deployment."
+            echo "Review the Terraform plan artifact before approving deployment."
           } >> "$GITHUB_STEP_SUMMARY"
 
 
-  # JOB 3: Terraform Apply
-  # Waits for aks-production environment approval.
+  # ==========================================================
+  # JOB 3: TERRAFORM APPLY
+  # ==========================================================
 
   apply:
     name: Terraform Apply
     needs: plan
 
-    if: >-
+    if: |
       needs.plan.result == 'success' &&
-      github.ref == 'refs/heads/office' &&
-      (
-        github.event_name == 'push' ||
-        github.event_name == 'workflow_dispatch'
-      )
+      (github.event_name == 'push' ||
+       github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/office'
 
     runs-on: ubuntu-latest
 
-    environment:
-      name: aks-production
+    environment: aks-production
 
     permissions:
       contents: read
       id-token: write
 
     env:
-      ARM_USE_OIDC: "true"
+      ARM_USE_OIDC: true
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v7.0.1
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4.0.1
         with:
-          terraform_version: "1.9.8"
+          terraform_version: 1.9.8
           terraform_wrapper: false
 
-      - name: Check Azure OIDC configuration
+      - name: Validate Azure OIDC Variables
         run: |
-          test -n "$ARM_CLIENT_ID"
-          test -n "$ARM_TENANT_ID"
-          test -n "$ARM_SUBSCRIPTION_ID"
+          set -euo pipefail
+
+          if [[ -z "$ARM_CLIENT_ID" ||
+                -z "$ARM_TENANT_ID" ||
+                -z "$ARM_SUBSCRIPTION_ID" ]]; then
+            echo "::error::Azure OIDC variables are missing."
+            exit 1
+          fi
+
+          echo "Azure OIDC variables are configured."
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Download Terraform Plan
         uses: actions/download-artifact@v8.0.2
         with:
           name: terraform-networking-plan-${{ github.run_id }}
-          path: ${{ runner.temp }}/terraform-networking-plan
+          path: ${{ runner.temp }}/networking-plan
 
-      - name: Terraform Init with Azure backend
+      - name: Terraform Init
+        working-directory: environments/prod/01-networking
+        run: terraform init -input=false -lockfile=readonly
+
+      - name: Verify Terraform Plan
+        working-directory: environments/prod/01-networking
         run: |
-          terraform -chdir=environments/prod/01-networking init \
-            -input=false \
-            -lockfile=readonly
+          set -euo pipefail
 
-      - name: Verify downloaded Plan
-        run: |
-          test -s "$RUNNER_TEMP/terraform-networking-plan/tfplan"
-          test -s "$RUNNER_TEMP/terraform-networking-plan/tfplan.txt"
+          PLAN_FILE="$RUNNER_TEMP/networking-plan/tfplan"
+          PLAN_TEXT="$RUNNER_TEMP/networking-plan/tfplan.txt"
 
-          terraform -chdir=environments/prod/01-networking show \
-            -no-color "$RUNNER_TEMP/terraform-networking-plan/tfplan" \
-            > "$RUNNER_TEMP/terraform-networking-plan/tfplan-verified.txt"
+          if [[ ! -f "$PLAN_FILE" || ! -f "$PLAN_TEXT" ]]; then
+            echo "::error::Terraform plan artifact is missing."
+            exit 1
+          fi
 
-          diff -u \
-            "$RUNNER_TEMP/terraform-networking-plan/tfplan.txt" \
-            "$RUNNER_TEMP/terraform-networking-plan/tfplan-verified.txt"
+          terraform show -no-color "$PLAN_FILE" \
+            > "$RUNNER_TEMP/tfplan-verify.txt"
+
+          diff -u "$PLAN_TEXT" "$RUNNER_TEMP/tfplan-verify.txt"
+
+          echo "Terraform plan verification successful."
 
       - name: Terraform Apply
+        id: terraform-apply
+        working-directory: environments/prod/01-networking
         run: |
-          terraform -chdir=environments/prod/01-networking apply \
+          set -o pipefail
+
+          terraform apply \
             -input=false \
             -no-color \
-            "$RUNNER_TEMP/terraform-networking-plan/tfplan"
+            "$RUNNER_TEMP/networking-plan/tfplan" \
+            2>&1 | tee "$RUNNER_TEMP/terraform-apply.log"
+
+      # ========================================================
+      # DEPLOYMENT REPORT
+      # ========================================================
+
+      - name: Generate Networking Deployment Report
+        if: always()
+        working-directory: environments/prod/01-networking
+        env:
+          APPLY_OUTCOME: ${{ steps.terraform-apply.outcome }}
+        run: |
+          set +e
+
+          REPORT="$RUNNER_TEMP/deployment-summary.txt"
+          OUTPUT_JSON="$RUNNER_TEMP/networking-outputs.json"
+          APPLY_LOG="$RUNNER_TEMP/terraform-apply.log"
+
+          {
+            echo "=================================================="
+            echo "       NETWORKING DEPLOYMENT REPORT"
+            echo "=================================================="
+            echo ""
+            echo "DEPLOYMENT INFORMATION"
+            echo "--------------------------------------------------"
+            echo "Environment       : Production"
+            echo "Workflow          : ${{ github.workflow }}"
+            echo "Repository        : ${{ github.repository }}"
+            echo "Branch            : ${{ github.ref_name }}"
+            echo "Commit SHA        : ${{ github.sha }}"
+            echo "Run ID            : ${{ github.run_id }}"
+            echo "Run Number        : ${{ github.run_number }}"
+            echo "Triggered By      : ${{ github.actor }}"
+            echo "Event             : ${{ github.event_name }}"
+            echo "Deployment Time   : $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo ""
+            echo "DEPLOYMENT RESULT"
+            echo "--------------------------------------------------"
+            echo "Terraform Apply   : ${APPLY_OUTCOME:-not executed}"
+            echo ""
+          } > "$REPORT"
+
+          # Extract Terraform apply completion information.
+          {
+            echo "APPLY EXECUTION DETAILS"
+            echo "--------------------------------------------------"
+
+            if [[ -f "$APPLY_LOG" ]]; then
+              if grep -q "Apply complete!" "$APPLY_LOG"; then
+                grep "Apply complete!" "$APPLY_LOG" | tail -1
+              else
+                echo "Apply completion message not found."
+                echo "Review the Terraform apply log for details."
+              fi
+            else
+              echo "Terraform apply log unavailable."
+            fi
+
+            echo ""
+          } >> "$REPORT"
+
+          # Terraform state resources.
+          {
+            echo "DEPLOYED TERRAFORM RESOURCES"
+            echo "--------------------------------------------------"
+
+            if terraform state list > "$RUNNER_TEMP/networking-state.txt" 2>/dev/null; then
+              if [[ -s "$RUNNER_TEMP/networking-state.txt" ]]; then
+                cat "$RUNNER_TEMP/networking-state.txt"
+              else
+                echo "No resources found in Terraform state."
+              fi
+            else
+              echo "Terraform state could not be retrieved."
+            fi
+
+            echo ""
+          } >> "$REPORT"
+
+          # Collect Terraform outputs.
+          if terraform output -json > "$OUTPUT_JSON" 2>/dev/null; then
+
+            {
+              echo "=================================================="
+              echo "       NETWORKING TERRAFORM OUTPUTS"
+              echo "=================================================="
+              echo ""
+
+              echo "1. RESOURCE GROUP"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                "Name     : \(.resource_group_name.value // "N/A")",
+                "Location : \(.resource_group_location.value // "N/A")"
+              ' "$OUTPUT_JSON"
+
+              echo ""
+              echo "2. VIRTUAL NETWORK"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                "Name          : \(.vnet_name.value // "N/A")",
+                "Address Space : \((.vnet_address_space.value // []) | join(", "))"
+              ' "$OUTPUT_JSON"
+
+              echo ""
+              echo "3. SUBNETS"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                .subnet_address_prefixes.value // {} |
+                to_entries[] |
+                "Name           : \(.key)\nAddress Prefix  : \(.value | if type == "array" then join(", ") else tostring end)\n"
+              ' "$OUTPUT_JSON"
+
+              echo ""
+              echo "4. NETWORK SECURITY GROUPS"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                .nsg_ids.value // {} |
+                to_entries[] |
+                "Name        : \(.key)\nResource ID : \(.value)\n"
+              ' "$OUTPUT_JSON"
+
+              echo ""
+              echo "5. SUBNET RESOURCE IDs"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                .subnet_ids.value // {} |
+                to_entries[] |
+                "Name        : \(.key)\nResource ID : \(.value)\n"
+              ' "$OUTPUT_JSON"
+
+              echo ""
+              echo "6. VIRTUAL NETWORK RESOURCE ID"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                .vnet_id.value // "N/A"
+              ' "$OUTPUT_JSON"
+
+              echo ""
+              echo "7. RESOURCE GROUP RESOURCE ID"
+              echo "--------------------------------------------------"
+
+              jq -r '
+                .resource_group_id.value // "N/A"
+              ' "$OUTPUT_JSON"
+
+            } >> "$REPORT"
+
+          else
+            echo "Terraform outputs unavailable." >> "$REPORT"
+          fi
+
+          {
+            echo ""
+            echo "=================================================="
+            echo "REPORT NOTES"
+            echo "=================================================="
+            echo "Sensitive Terraform outputs are redacted."
+            echo "This report contains deployment metadata and outputs."
+            echo "=================================================="
+          } >> "$REPORT"
+
+          echo "Networking deployment report generated."
+
+      # ========================================================
+      # DISPLAY REPORT IN GITHUB ACTIONS
+      # ========================================================
+
+      - name: Display Deployment Report
+        if: always()
+        run: |
+          REPORT="$RUNNER_TEMP/deployment-summary.txt"
+
+          if [[ -f "$REPORT" ]]; then
+            cat "$REPORT"
+
+            {
+              echo "## Networking Deployment Report"
+              echo ""
+              echo '```text'
+              cat "$REPORT"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Deployment report was not generated."
+            echo "## Networking Deployment Report" >> "$GITHUB_STEP_SUMMARY"
+            echo "Report unavailable." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # ========================================================
+      # UPLOAD REPORT ARTIFACT
+      # ========================================================
+
+      - name: Upload Networking Deployment Report
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: networking-deployment-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/deployment-summary.txt
+          retention-days: 1
+          if-no-files-found: ignore
