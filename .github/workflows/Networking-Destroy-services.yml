@@ -1,0 +1,49 @@
+            nsg-management)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["management"]'
+              TARGET_2='module.nsg["management"]'
+              ;;
+            nsg-private-endpoints)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["private_endpoints"]'
+              TARGET_2='module.nsg["private_endpoints"]'
+              ;;
+            subnet-aks-nodes)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["aks_nodes"]'
+              TARGET_2='module.subnets["aks_nodes"]'
+              ;;
+            subnet-aks-pods)
+              TARGET_1='module.subnets["aks_pods"]'
+              ;;
+            subnet-management)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["management"]'
+              TARGET_2='module.subnets["management"]'
+              ;;
+            subnet-private-endpoints)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["private_endpoints"]'
+              TARGET_2='module.subnets["private_endpoints"]'
+              ;;
+            all-networking)
+              # No targets: plan destruction of the complete Networking state.
+              ;;
+            *)
+              echo "Invalid Networking target: $TARGET"
+              exit 1
+              ;;
+          esac
+
+          if [[ "$CONFIRM_DESTROY" != "$TARGET" ]]; then
+            echo "Confirmation does not match the selected target."
+            echo "Selected target: $TARGET"
+            echo "Type this exact value: $TARGET"
+            exit 1
+          fi
+
+          test -n "$ARM_CLIENT_ID"
+          test -n "$ARM_TENANT_ID"
+          test -n "$ARM_SUBSCRIPTION_ID"
+
+          echo "target_1=$TARGET_1" >> "$GITHUB_OUTPUT"
+          echo "target_2=$TARGET_2" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform Init with Azure Backend
+        run: |
+          terraform -chdir="$TF_ROOT" init \
