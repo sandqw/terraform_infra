@@ -1,0 +1,42 @@
+name: Networking Destroy
+
+run-name: "Networking Destroy | ${{ inputs.target }} | Run #${{ github.run_number }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Select the networking resource to destroy"
+        required: true
+        type: choice
+        options:
+          - nsg-aks-nodes
+          - nsg-management
+          - nsg-private-endpoints
+          - subnet-aks-nodes
+          - subnet-aks-pods
+          - subnet-management
+          - subnet-private-endpoints
+          - all-networking
+
+      confirm_destroy:
+        description: "Type the same value selected above (for example, nsg-aks-nodes) to confirm"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Shares the lock with Networking Deploy to prevent concurrent state operations.
+concurrency:
+  group: terraform-prod-networking
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_ROOT: environments/prod/01-networking
+
+
+
+
