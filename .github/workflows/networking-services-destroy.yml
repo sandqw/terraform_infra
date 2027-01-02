@@ -1,3 +1,125 @@
+name: Networking Destroy
+
+run-name: "Networking Destroy | ${{ inputs.target }} | Run #${{ github.run_number }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Select the networking resource to destroy"
+        required: true
+        type: choice
+        options:
+          - nsg-aks-nodes
+          - nsg-management
+          - nsg-private-endpoints
+          - subnet-aks-nodes
+          - subnet-aks-pods
+          - subnet-management
+          - subnet-private-endpoints
+          - all-networking
+
+      confirm_destroy:
+        description: "Type the same value selected above (for example, nsg-aks-nodes) to confirm"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Shares the lock with Networking Deploy to prevent concurrent state operations.
+concurrency:
+  group: terraform-prod-networking
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_ROOT: environments/prod/01-networking
+
+jobs:
+
+  # JOB 1: Validate the Networking Terraform root.
+
+  validate:
+    name: Terraform Format and Validate
+    if: github.ref == 'refs/heads/office'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init without backend
+        run: |
+          terraform -chdir="$TF_ROOT" init \
+            -backend=false \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Terraform Validate
+        run: terraform -chdir="$TF_ROOT" validate -no-color
+
+
+  # JOB 2: Generate a selected destroy plan. This job does not delete resources.
+
+  destroy_plan:
+    name: Generate Networking Destroy Plan
+    needs: validate
+    if: github.ref == 'refs/heads/office'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    outputs:
+      destroy_count: ${{ steps.identify.outputs.destroy_count }}
+
+    env:
+      TARGET: ${{ inputs.target }}
+      CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Validate target and typed confirmation
+        id: selection
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TARGET_1=""
+          TARGET_2=""
+
+          case "$TARGET" in
+            nsg-aks-nodes)
+              TARGET_1='azurerm_subnet_network_security_group_association.this["aks_nodes"]'
+              TARGET_2='module.nsg["aks_nodes"]'
+              ;;
             nsg-management)
               TARGET_1='azurerm_subnet_network_security_group_association.this["management"]'
               TARGET_2='module.nsg["management"]'
@@ -47,3 +169,316 @@
       - name: Terraform Init with Azure Backend
         run: |
           terraform -chdir="$TF_ROOT" init \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Generate selected destroy plan
+        shell: bash
+        env:
+          TARGET_1: ${{ steps.selection.outputs.target_1 }}
+          TARGET_2: ${{ steps.selection.outputs.target_2 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/network-destroy"
+
+          TARGET_ARGS=()
+          if [[ -n "$TARGET_1" ]]; then
+            TARGET_ARGS+=("-target=$TARGET_1")
+          fi
+          if [[ -n "$TARGET_2" ]]; then
+            TARGET_ARGS+=("-target=$TARGET_2")
+          fi
+
+          terraform -chdir="$TF_ROOT" plan \
+            -destroy \
+            -input=false \
+            -no-color \
+            "${TARGET_ARGS[@]}" \
+            -out="$RUNNER_TEMP/network-destroy/destroy.tfplan"
+
+      # IMPORTANT: Zero deletion actions are a successful no-op, not a failure.
+
+      - name: Create readable destroy plan and detect deletions
+        id: identify
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "DESTROY_WORKFLOW_VERSION=2026-12-30-noop-safe-v1"
+
+          PLAN_JSON="$RUNNER_TEMP/network-destroy/destroy-plan.json"
+          ADDRESSES="$RUNNER_TEMP/network-destroy/destroy-addresses.txt"
+
+          terraform -chdir="$TF_ROOT" show -no-color \
+            "$RUNNER_TEMP/network-destroy/destroy.tfplan" \
+            > "$RUNNER_TEMP/network-destroy/destroy-plan.txt"
+
+          terraform -chdir="$TF_ROOT" show -json \
+            "$RUNNER_TEMP/network-destroy/destroy.tfplan" \
+            > "$PLAN_JSON"
+
+          jq -r '
+            [
+              .resource_changes[]?
+              | select(any(.change.actions[]?; . == "delete"))
+              | .address
+            ] | unique | .[]
+          ' "$PLAN_JSON" > "$ADDRESSES"
+
+          DESTROY_COUNT=$(jq '
+            [
+              .resource_changes[]?
+              | select(any(.change.actions[]?; . == "delete"))
+              | .address
+            ] | unique | length
+          ' "$PLAN_JSON")
+
+          echo "destroy_count=$DESTROY_COUNT" >> "$GITHUB_OUTPUT"
+
+          if [[ "$DESTROY_COUNT" -eq 0 ]]; then
+            echo "No resources are scheduled for deletion."
+            echo "The selected resource is already absent or there is nothing to destroy."
+          else
+            echo "Resources scheduled for destruction: $DESTROY_COUNT"
+            cat "$ADDRESSES"
+          fi
+
+          printf 'target=%s\ncommit=%s\nrun_id=%s\n' \
+            "$TARGET" "$GITHUB_SHA" "$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/network-destroy/destroy-metadata.txt"
+
+      - name: Upload reviewed networking destroy plan
+        if: steps.identify.outputs.destroy_count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: networking-destroy-plan-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/network-destroy/destroy.tfplan
+            ${{ runner.temp }}/network-destroy/destroy-plan.txt
+            ${{ runner.temp }}/network-destroy/destroy-addresses.txt
+            ${{ runner.temp }}/network-destroy/destroy-metadata.txt
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Publish networking destroy plan summary
+        if: steps.identify.outputs.destroy_count != '0'
+        run: |
+          {
+            echo "## Networking Destroy Plan"
+            echo ""
+            echo "**No resources have been deleted yet.**"
+            echo ""
+            echo "- Selected target: $TARGET"
+            echo "- Run ID: $GITHUB_RUN_ID"
+            echo "- Commit: $GITHUB_SHA"
+            echo ""
+            echo "### Resources planned for deletion"
+            echo '```text'
+            cat "$RUNNER_TEMP/network-destroy/destroy-addresses.txt"
+            echo '```'
+            echo ""
+            echo "Review destroy-plan.txt before approving the Destroy job."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Generate successful no-op report
+        if: steps.identify.outputs.destroy_count == '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$RUNNER_TEMP/network-destroy/destroy-summary.txt"
+          REMAINING=$(terraform -chdir="$TF_ROOT" state list || true)
+
+          {
+            echo "NETWORKING DESTROY REPORT"
+            echo "=========================="
+            echo ""
+            echo "Result: SUCCESS - NOTHING TO DESTROY"
+            echo "Selected target: $TARGET"
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Commit: $GITHUB_SHA"
+            echo "Date (UTC): $(date -u)"
+            echo ""
+            echo "Terraform generated a valid destroy plan with zero deletion actions."
+            echo "No approval was required and no Azure resources were changed."
+            echo ""
+            echo "Resources remaining in this Terraform state:"
+            if [[ -z "$REMAINING" ]]; then
+              echo "No managed resources remain."
+            else
+              echo "$REMAINING"
+            fi
+          } > "$REPORT"
+
+          cat "$REPORT"
+
+          {
+            echo "## Networking Destroy"
+            echo ""
+            echo "**Success: nothing to destroy.**"
+            echo "Approval and Apply were skipped."
+            echo '```text'
+            cat "$REPORT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload networking no-op report
+        if: steps.identify.outputs.destroy_count == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: networking-destroy-noop-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/network-destroy/destroy-summary.txt
+          retention-days: 1
+          if-no-files-found: error
+
+
+  # JOB 3: Apply the exact reviewed destroy plan after approval.
+  # Automatically skipped when destroy_count is zero.
+
+  destroy:
+    name: Apply Approved Networking Destroy Plan
+    needs: destroy_plan
+
+    if: >-
+      needs.destroy_plan.result == 'success' &&
+      needs.destroy_plan.outputs.destroy_count != '0' &&
+      needs.destroy_plan.outputs.destroy_count != '' &&
+      github.ref == 'refs/heads/office'
+
+    runs-on: ubuntu-latest
+
+    environment:
+      name: aks-production
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      TARGET: ${{ inputs.target }}
+      CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Recheck typed confirmation
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_DESTROY" != "$TARGET" ]]; then
+            echo "Confirmation does not match selected target."
+            exit 1
+          fi
+
+      - name: Download reviewed networking destroy plan
+        uses: actions/download-artifact@v4
+        with:
+          name: networking-destroy-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/network-destroy
+
+      - name: Verify destroy metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          META="$RUNNER_TEMP/network-destroy/destroy-metadata.txt"
+          grep -Fx "target=$TARGET" "$META"
+          grep -Fx "commit=$GITHUB_SHA" "$META"
+          grep -Fx "run_id=$GITHUB_RUN_ID" "$META"
+          test -s "$RUNNER_TEMP/network-destroy/destroy.tfplan"
+          test -s "$RUNNER_TEMP/network-destroy/destroy-plan.txt"
+          test -s "$RUNNER_TEMP/network-destroy/destroy-addresses.txt"
+
+      - name: Terraform Init with Azure Backend
+        run: |
+          terraform -chdir="$TF_ROOT" init \
+            -input=false \
+            -lockfile=readonly
+
+      - name: Verify downloaded destroy plan
+        run: |
+          terraform -chdir="$TF_ROOT" show -no-color \
+            "$RUNNER_TEMP/network-destroy/destroy.tfplan" \
+            > "$RUNNER_TEMP/network-destroy/destroy-plan-verified.txt"
+
+          diff -u \
+            "$RUNNER_TEMP/network-destroy/destroy-plan.txt" \
+            "$RUNNER_TEMP/network-destroy/destroy-plan-verified.txt"
+
+      - name: Execute approved networking destroy plan
+        shell: bash
+        run: |
+          set -o pipefail
+          terraform -chdir="$TF_ROOT" apply \
+            -input=false \
+            -no-color \
+            "$RUNNER_TEMP/network-destroy/destroy.tfplan" \
+            2>&1 | tee "$RUNNER_TEMP/network-destroy/destroy-apply.log"
+
+      - name: Generate networking destroy report
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$RUNNER_TEMP/network-destroy/destroy-summary.txt"
+
+          RESULT=$(
+            grep -E 'Apply complete! Resources:' \
+              "$RUNNER_TEMP/network-destroy/destroy-apply.log" | tail -n 1 || true
+          )
+
+          if [[ -z "$RESULT" ]]; then
+            echo "Could not confirm destroy completion from Terraform output."
+            exit 1
+          fi
+
+          REMAINING=$(terraform -chdir="$TF_ROOT" state list || true)
+
+          {
+            echo "NETWORKING DESTROY REPORT"
+            echo "=========================="
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Commit: $GITHUB_SHA"
+            echo "Branch: $GITHUB_REF_NAME"
+            echo "Date UTC: $(date -u)"
+            echo "Selected target: $TARGET"
+            echo ""
+            echo "DESTROY RESULT"
+            echo "$RESULT"
+            echo ""
+            echo "RESOURCES IN THE REVIEWED DESTROY PLAN"
+            cat "$RUNNER_TEMP/network-destroy/destroy-addresses.txt"
+            echo ""
+            echo "REMAINING RESOURCES IN TERRAFORM STATE"
+            if [[ -z "$REMAINING" ]]; then
+              echo "No managed resource addresses remain."
+            else
+              echo "$REMAINING"
+            fi
+          } > "$REPORT"
+
+          cat "$REPORT"
+
+          {
+            echo "## Networking Destroy Report"
+            echo ""
+            echo '```text'
+            cat "$REPORT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload networking destroy report
+        uses: actions/upload-artifact@v4
+        with:
+          name: networking-destroy-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/network-destroy/destroy-summary.txt
+          retention-days: 1
+          if-no-files-found: error
